@@ -1,0 +1,55 @@
+
+name: Multidisc Test Build
+
+on:
+  push:
+    branches:
+      - test/multidisc-build
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Prepare swap
+        run: |
+          sudo swapoff -a
+          sudo rm -f /mnt/swapfile
+          sudo fallocate -l 12G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
+          df -h
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            --platform linux/amd64 \
+            --build-arg CARGO_BUILD_JOBS=2 \
+            --build-arg CARGO_PROFILE_RELEASE_LTO=off \
+            --build-arg PLACES_DOWNLOAD=0 \
+            --progress=plain \
+            -t octo:multidisc-local \
+            .
+
+      - name: Export Docker image
+        run: |
+          docker save octo:multidisc-local \
+            | gzip > octo-multidisc-local.tar.gz
+
+      - name: Upload Docker image
+        uses: actions/upload-artifact@v7
+        with:
+          name: octo-multidisc-local
+          path: octo-multidisc-local.tar.gz
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
