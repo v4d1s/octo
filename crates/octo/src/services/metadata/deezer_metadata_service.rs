@@ -680,6 +680,7 @@ impl DeezerMetadataService {
         let mut track_number = int(t, "track_position")?;
         let mut disc_number = int(t, "disk_number")?;
         let mut contributors = None;
+        let mut artist_credits = Vec::new();
         let mut explicit_lyrics = match try_get_property(t, "explicit_lyrics")? {
             Some(Value::Bool(flag)) => Some(*flag),
             _ => None,
@@ -726,6 +727,11 @@ impl DeezerMetadataService {
                         if !names.iter().any(|known| dotnet::eq_ignore_case(known, name)) {
                             names.push(name.to_string());
                         }
+                        if let Some(id) = person.get("id").and_then(Value::as_u64).filter(|&id| id > 0)
+                            && !artist_credits.iter().any(|(known, _)| *known == id)
+                        {
+                            artist_credits.push((id, name.to_string()));
+                        }
                     }
                     contributors = Some(names);
                 }
@@ -746,6 +752,7 @@ impl DeezerMetadataService {
             label,
             release_date,
             contributors,
+            artist_credits,
             album_artist_name: album_artist,
             record_type,
             title: str_prop(t, "title")?.map(str::to_string),
@@ -802,6 +809,35 @@ impl DeezerMetadataService {
         } else {
             POSITIVE_TTL
         };
+        self.put(generation, key, Cached::Artist(meta.clone()), ttl);
+        meta
+    }
+
+    /// Read a credited artist by id so a namesake cannot take their place.
+    pub(crate) async fn artist_by_id(&self, id: u64) -> Option<ArtistMeta> {
+        let generation = self.generation();
+        let key = format!("artist-id|{id}");
+        if let Some(Cached::Artist(cached)) = self.get_cached(&key) {
+            return cached;
+        }
+        let answer = self.get_json(&format!("{}/artist/{id}", self.base()), false).await;
+        if answer.transient {
+            return None;
+        }
+        let meta = answer.doc.as_ref().and_then(|artist| {
+            let name = str_prop(artist, "name").ok()??;
+            if is_blank(name) {
+                return None;
+            }
+            Some(ArtistMeta {
+                name: Some(name.to_string()),
+                image_url: deezer_image(artist, &["picture_xl", "picture_medium"])
+                    .ok()
+                    .flatten()
+                    .map(str::to_string),
+            })
+        });
+        let ttl = if meta.is_some() { POSITIVE_TTL } else { NEGATIVE_TTL };
         self.put(generation, key, Cached::Artist(meta.clone()), ttl);
         meta
     }

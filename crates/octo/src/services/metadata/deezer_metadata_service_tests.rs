@@ -592,7 +592,10 @@ async fn enrich_track_full_async_reads_contributors_and_position_from_the_track(
     let search = r#"{"data":[{"id":2334934765,"title":"Rauw Alejandro: Bzrp Music Sessions, Vol. 56/66",
         "duration":210,"album":{"id":1,"title":"Session 56"},"artist":{"name":"Bizarrap"}}]}"#;
     let track = r#"{"id":2334934765,"track_position":1,"disk_number":1,"contributors":[
-        {"name":"Bizarrap","role":"Main"},{"name":"Rauw Alejandro","role":"Main"}]}"#;
+        {"id":151,"name":"Bizarrap","role":"Main"},
+        {"id":202,"name":"Rauw Alejandro","role":"Featured"},
+        {"id":202,"name":"Rauw Alejandro","role":"Featured"},
+        {"id":303,"name":"Writer","role":"Composer"}]}"#;
     let h = Harness::new(vec![
         ("/track/2334934765", track),
         ("/album/1", r#"{"id":1,"nb_tracks":1}"#),
@@ -613,6 +616,10 @@ async fn enrich_track_full_async_reads_contributors_and_position_from_the_track(
     assert_eq!(
         meta.contributors,
         Some(vec!["Bizarrap".to_string(), "Rauw Alejandro".to_string()])
+    );
+    assert_eq!(
+        meta.artist_credits,
+        vec![(151, "Bizarrap".to_string()), (202, "Rauw Alejandro".to_string())]
     );
     assert_eq!(meta.track_number, Some(1));
     assert_eq!(meta.disc_number, Some(1));

@@ -273,6 +273,36 @@ async fn get_album_populates_songs_with_album_id_and_registry_ids() {
 }
 
 #[tokio::test]
+async fn outside_song_credits_open_the_catalog_artists_by_id() {
+    let search = r#"{"data":[{"id":11,"title":"Shared song","duration":205,"artist":{"name":"Main Name"}}]}"#;
+    let track = r#"{"id":11,"isrc":"USAAA2100001","contributors":[
+        {"id":71,"name":"Main Name","role":"Main"},{"id":72,"name":"Guest","role":"Featured"}]}"#;
+    let h = build_service(vec![
+        ("/track/11", track),
+        ("/search", search),
+        ("/artist/71", r#"{"id":71,"name":"Main Name"}"#),
+        ("/artist/72", r#"{"id":72,"name":"Guest"}"#),
+    ])
+    .await;
+    let mut song = Song {
+        title: "Shared song".into(),
+        artist: "Main Name".into(),
+        duration: Some(205),
+        ..Default::default()
+    };
+    let artists = h.service.song_artists(&song).await;
+    assert_eq!(artists.len(), 2);
+    for (artist, id) in artists.iter().zip(["71", "72"]) {
+        assert_eq!(artist.id, format!("ext-deezer-artist-{id}"));
+        let page = h.service.get_artist("deezer", id).await.expect("artist page");
+        assert_eq!(page.id, artist.id);
+        assert_eq!(page.name, artist.name);
+    }
+    song.isrc = Some("USAAA2100002".into());
+    assert!(h.service.song_artists(&song).await.is_empty());
+}
+
+#[tokio::test]
 async fn get_song_returns_album_from_routing() {
     // Guards the tagging fix: the download path rebuilds a song from its id alone.
     let h = build_service(full_album_routes()).await;

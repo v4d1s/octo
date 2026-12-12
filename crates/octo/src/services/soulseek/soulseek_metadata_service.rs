@@ -137,6 +137,7 @@ struct DurationsAnswer {
 
 /// How long a single song's answer waits for its album year before going out without it.
 const SONG_YEAR_WAIT: Duration = Duration::from_millis(1500);
+const SONG_ARTISTS_WAIT: Duration = Duration::from_millis(1500);
 
 /// A search row left for after the answer: one its single track search missed, or the
 /// album whose year it skipped.
@@ -243,6 +244,17 @@ async fn bounded_wait(gate: &Semaphore) -> Option<tokio::sync::SemaphorePermit<'
 /// `string.Equals(a, "soulseek", OrdinalIgnoreCase)`.
 fn is_ours(external_provider: &str) -> bool {
     dotnet::eq_ignore_case(external_provider, SoulseekMetadataService::PROVIDER_NAME)
+}
+
+fn deezer_artist_number(provider: &str, id: &str) -> Option<u64> {
+    if !provider.eq_ignore_ascii_case("deezer") {
+        return None;
+    }
+    id.parse::<u64>().ok().filter(|&id| id > 0)
+}
+
+fn deezer_artist_id(id: u64) -> String {
+    format!("ext-deezer-artist-{id}")
 }
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
@@ -1690,6 +1702,52 @@ impl IMusicMetadataService for SoulseekMetadataService {
         self.inner.complete_song_year(song, SONG_YEAR_WAIT).await;
     }
 
+    async fn song_artists(&self, song: &Song) -> Vec<Artist> {
+        if song.is_local || song.title.trim().is_empty() || song.artist.trim().is_empty() {
+            return Vec::new();
+        }
+        let Ok(Some(meta)) = tokio::time::timeout(
+            SONG_ARTISTS_WAIT,
+            self.inner.deezer.enrich_track_full(&song.artist, &song.title),
+        )
+        .await
+        else {
+            return Vec::new();
+        };
+
+        // A search hit must name the recording before its artist links are shown.
+        let same_title = meta.title.as_deref().is_some_and(|title| {
+            SongIdentity::title_key(title) == SongIdentity::title_key(&song.title)
+        });
+        let names: Vec<_> = meta.artist_credits.iter().map(|(_, name)| name.as_str()).collect();
+        let same_artist = SongIdentity::artists_agree_with_credits(
+            &song.artist,
+            meta.artist_name.as_deref().unwrap_or(""),
+            &names,
+        );
+        let same_length = song
+            .catalog_seconds
+            .or(song.duration)
+            .zip(meta.duration)
+            .is_none_or(|(known, hit)| known.abs_diff(hit) <= SongIdentity::LENGTH_TOLERANCE_SECONDS as u32);
+        let known_isrc = song.isrc.as_deref().and_then(SongIdentity::normalize_isrc);
+        let hit_isrc = meta.isrc.as_deref().and_then(SongIdentity::normalize_isrc);
+        let isrcs = known_isrc.as_ref().zip(hit_isrc.as_ref());
+        if meta.artist_credits.len() < 2
+            || isrcs.map_or(!same_title || !same_artist || !same_length, |(known, hit)| known != hit)
+        {
+            return Vec::new();
+        }
+        meta.artist_credits
+            .into_iter()
+            .map(|(id, name)| Artist {
+                id: deezer_artist_id(id),
+                name,
+                ..Default::default()
+            })
+            .collect()
+    }
+
     fn refresh_outside_songs(&self, songs: &mut [Song]) {
         for song in songs.iter_mut() {
             if song.is_local || song.id.is_empty() {
@@ -2124,6 +2182,17 @@ impl IMusicMetadataService for SoulseekMetadataService {
     }
 
     async fn get_artist(&self, external_provider: &str, external_id: &str) -> Option<Artist> {
+        if let Some(id) = deezer_artist_number(external_provider, external_id) {
+            let meta = self.inner.deezer.artist_by_id(id).await?;
+            return Some(Artist {
+                id: deezer_artist_id(id),
+                name: meta.name?,
+                image_url: meta.image_url,
+                external_provider: Some("deezer".into()),
+                external_id: Some(id.to_string()),
+                ..Default::default()
+            });
+        }
         if !is_ours(external_provider) {
             return None;
         }
@@ -2220,6 +2289,14 @@ impl IMusicMetadataService for SoulseekMetadataService {
     /// and stars like any other outside album. The artist name and id are left for the caller:
     /// a library artist's page links its albums back to the library artist.
     async fn get_artist_albums(&self, external_provider: &str, external_id: &str) -> Vec<Album> {
+        if let Some(id) = deezer_artist_number(external_provider, external_id) {
+            let Some(name) = self.inner.deezer.artist_by_id(id).await.and_then(|m| m.name) else {
+                return Vec::new();
+            };
+            let releases = self.inner.deezer.get_artist_albums(&id.to_string(), &name).await;
+            let counts = self.inner.fill_track_counts(&releases, true).await;
+            return self.inner.to_albums(&name, &ArtistWalk { releases, counts });
+        }
         self.get_artist_albums_for_library(external_provider, external_id, None)
             .await
     }

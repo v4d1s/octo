@@ -135,9 +135,10 @@ pub async fn get_song(State(state): State<AppState>, req: Request) -> AppResult 
     let mut song = song;
     // A search answers before its rows' album years; this one song gets its year now.
     state.music_metadata.complete_song_year(&mut song).await;
+    let artists = state.music_metadata.song_artists(&song).await;
     let seconds = state.row_facts(&song.id).seconds;
     Ok(builder
-        .create_song_response_with(&format, &song, seconds)
+        .create_song_response_with_artists(&format, &song, seconds, &artists)
         .into_response())
 }
 
