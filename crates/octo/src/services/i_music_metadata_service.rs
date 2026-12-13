@@ -130,11 +130,6 @@ pub trait IMusicMetadataService: Send + Sync {
     /// longer goes on in the background, and the song is answered without a year.
     async fn complete_song_year(&self, _song: &mut Song) {}
 
-    /// Credited artists whose pages can be opened, when the catalog knows more than one.
-    async fn song_artists(&self, _song: &Song) -> Vec<Artist> {
-        Vec::new()
-    }
-
     /// Best-effort pre-resolve of upstream identifiers (e.g. YouTube videoIds) for
     /// the first N songs of a freshly-built search result. Called fire-and-forget
     /// so search3 still returns instantly. Provider-specific (a Deezer/Qobuz

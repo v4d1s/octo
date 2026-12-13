@@ -49,8 +49,6 @@ pub struct FullTrackMeta {
     pub label: Option<String>,
     pub release_date: Option<String>,
     pub contributors: Option<Vec<String>>,
-    /// Deezer ids and names of the Main and Featured artists, in credit order.
-    pub artist_credits: Vec<(u64, String)>,
     pub album_artist_name: Option<String>,
     pub record_type: Option<String>,
 

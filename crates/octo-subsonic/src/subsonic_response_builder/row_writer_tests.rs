@@ -329,43 +329,6 @@ fn an_outside_rows_length_is_what_its_next_play_serves_else_the_catalogs() {
 }
 
 #[test]
-fn credited_artists_are_kept_separate_from_the_album_artist() {
-    let (_, builder) = builder_over(Facts::default());
-    let song = Song {
-        artist_id: Some("main".into()),
-        ..outside()
-    };
-    let artists = [
-        Artist {
-            id: "ext-deezer-artist-11".into(),
-            name: "Massive Attack".into(),
-            ..Default::default()
-        },
-        Artist {
-            id: "ext-deezer-artist-12".into(),
-            name: "Elizabeth Fraser".into(),
-            ..Default::default()
-        },
-    ];
-    let primary = json!([{"id": "main", "name": "Massive Attack"}]);
-    let fallback = json_of(&builder.create_song_response("json", &song));
-    assert_eq!(fallback["subsonic-response"]["song"]["artists"], primary);
-    let response = json_of(&builder.create_song_response_with_artists("json", &song, None, &artists));
-    let row = &response["subsonic-response"]["song"];
-    assert_eq!(row["artistId"], "main");
-    assert_eq!(row["albumArtists"], primary);
-    assert_eq!(
-        row["artists"],
-        json!([
-            {"id": "ext-deezer-artist-11", "name": "Massive Attack"},
-            {"id": "ext-deezer-artist-12", "name": "Elizabeth Fraser"}
-        ])
-    );
-    let xml = builder.create_song_response_with_artists("xml", &song, None, &artists);
-    assert!(xml.text().contains("ext-deezer-artist-12"));
-}
-
-#[test]
 fn a_stored_row_loses_what_is_no_longer_known() {
     let mut facts = Facts::default();
     facts.rows.insert(

@@ -457,29 +457,7 @@ impl SubsonicResponseBuilder {
         song: &Song,
         seconds: Option<i32>,
     ) -> SubsonicReply {
-        self.create_song_response_with_artists(format, song, seconds, &[])
-    }
-
-    /// A song detail response with linked Main and Featured artists from the catalog.
-    pub fn create_song_response_with_artists(
-        &self,
-        format: &str,
-        song: &Song,
-        seconds: Option<i32>,
-        artists: &[Artist],
-    ) -> SubsonicReply {
         let mut fields = self.convert_song_fields(song);
-        if !song.is_local && !artists.is_empty() {
-            fields.insert(
-                "artists".into(),
-                Value::Array(
-                    artists
-                        .iter()
-                        .map(|artist| json!({"id": artist.id, "name": artist.name}))
-                        .collect(),
-                ),
-            );
-        }
         if !song.is_local
             && let Some(seconds) = seconds.filter(|seconds| *seconds > 0)
         {
