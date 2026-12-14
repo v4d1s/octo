@@ -34,6 +34,8 @@ pub struct YouTubeHit {
     /// YouTube Music's own row of the song: it credits the artist asked for, and its length is
     /// the release track's. False for a video yt-dlp found.
     pub song_row: bool,
+    /// Separate credits from the matched song row, never inferred from a channel.
+    pub artists: Vec<String>,
 }
 
 /// An open `/stream` response. The caller owns it and reads the body from `response`
@@ -437,6 +439,10 @@ pub struct YouTubeResolver {
     /// than Octo. Taken back by a fresh answer and when the shim's or yt-dlp's version changes.
     shim_older: AtomicBool,
     /// Told on every answer the shim gives, but the loudness feed's and asks'.
+    #[allow(
+        clippy::disallowed_types,
+        reason = "a network fetch's or encoder's progress, never a root's result"
+    )]
     answered: tokio::sync::Notify,
     /// The client of the held completions feed: no timeout (a held request lasts a measurement),
     /// TCP keepalive so a dead connection is found.
@@ -553,6 +559,11 @@ impl YouTubeResolver {
             features: parking_lot::Mutex::new(ShimFeatures::Unknown),
             features_epoch: AtomicU64::new(0),
             shim_older: AtomicBool::new(false),
+            #[allow(
+                clippy::disallowed_types,
+                clippy::disallowed_methods,
+                reason = "a network fetch's or encoder's progress, never a root's result"
+            )]
             answered: tokio::sync::Notify::new(),
             feed_client: reqwest::Client::builder()
                 .no_gzip()
@@ -595,6 +606,10 @@ impl YouTubeResolver {
 
     /// Waits until the shim answers anything.
     pub async fn next_answer(&self) {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "a network fetch's or encoder's progress, never a root's result"
+        )]
         self.answered.notified().await;
     }
 
@@ -840,6 +855,7 @@ impl YouTubeResolver {
             duration: row.duration_seconds,
             channel: None,
             album: row.album.clone(),
+            artists: row.credited_artists(),
             stream: StreamFacts::default(),
             pick: SoulseekRouting::VIDEO_PICK,
             song_row: true,
@@ -882,6 +898,7 @@ impl YouTubeResolver {
                 video_id: row.video_id.clone(),
                 title: Some(row.title.clone()),
                 duration: row.duration_seconds,
+                artists: row.credited_artists(),
                 pick: SoulseekRouting::VIDEO_PICK,
                 song_row: true,
                 ..Default::default()
@@ -1632,11 +1649,20 @@ impl YouTubeResolver {
             Box<dyn std::future::Future<Output = Option<Option<f64>>> + Send + '_>,
         > = Box::pin(std::future::pending());
         let mut waiting = false;
+        const DOWNLOAD_MAX_WAIT: Duration = Duration::from_secs(330);
+        let deadline = tokio::time::sleep(DOWNLOAD_MAX_WAIT);
+        tokio::pin!(deadline);
         let outcome: anyhow::Result<Option<String>> = loop {
             tokio::select! {
                 // The download first: once it has answered, nothing else is heard.
                 biased;
                 done = &mut request => break done,
+                _ = &mut deadline => {
+                    break Err(anyhow::anyhow!(
+                        "timed out after {} s waiting for shim /download",
+                        DOWNLOAD_MAX_WAIT.as_secs()
+                    ));
+                }
                 answer = &mut question, if waiting => {
                     waiting = false;
                     match answer {
@@ -1741,6 +1767,7 @@ fn parse_hit(root: &Value, with_channel: bool) -> anyhow::Result<Option<YouTubeH
         stream: parse_stream(root),
         pick,
         song_row: false,
+        artists: Vec::new(),
     }))
 }
 
@@ -2054,6 +2081,7 @@ mod tests {
                 stream: StreamFacts::default(),
                 pick: 0,
                 song_row: false,
+                artists: Vec::new(),
             })
         );
         assert!(resolver.search("  ", None, false).await.is_none());
@@ -2515,6 +2543,7 @@ mod tests {
                 stream: StreamFacts::default(),
                 pick: SoulseekRouting::VIDEO_PICK,
                 song_row: true,
+                artists: Vec::new(),
             })
         );
     }

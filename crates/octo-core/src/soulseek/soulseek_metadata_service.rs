@@ -52,6 +52,7 @@ pub struct PlayBinding {
 /// at its first byte, with that video's length when known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingVideo {
+    pub artists: Vec<String>,
     pub video: String,
     pub seconds: Option<i32>,
 }
@@ -60,6 +61,7 @@ pub struct PendingVideo {
 /// ([`SoulseekRouting::served_snapshot`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServedValues {
+    pub video_artists: Vec<String>,
     /// The video the song's next play starts.
     pub video: Option<String>,
     /// That video's length.
@@ -98,6 +100,9 @@ pub struct SoulseekRouting {
     pub kind: RoutingKind,
     pub you_tube_id: Option<String>,
     pub artist: Option<String>,
+    /// The names `artist` joins, when the source that minted a song listed its artists apart.
+    /// Served as one artist entry each; not part of the id, which stays the joined name's.
+    pub artists: Vec<String>,
     pub title: Option<String>,
     pub album: Option<String>,
     /// The length the song's id was minted from, as its source handed it in. Read only where
@@ -242,6 +247,8 @@ pub struct SoulseekRouting {
     /// song's length for a lyrics lookup. It belongs to [`SoulseekRouting::you_tube_id`]: pinning
     /// another video clears it. Written only when true.
     pub song_row_video: bool,
+    /// Names credited by the pinned YouTube Music row, separate from the source's artists.
+    pub video_artists: Vec<String>,
 
     /// What is known of the pinned video's loudness that a stored gain does not say: queued for a
     /// measurement, or a measurement that failed. Not persisted.
@@ -264,6 +271,9 @@ impl SoulseekRouting {
 
     /// The mark of a video a person chose for the song.
     pub const VIDEO_CHOSEN: u8 = 254;
+
+    /// The mark of a video a person imported from a YouTube / YouTube Music playlist link.
+    pub const VIDEO_IMPORTED: u8 = 253;
 
     /// How many plays a song keeps bound to their videos; the least recently bound goes first.
     pub const MAX_PLAYS: usize = 16;
@@ -523,6 +533,7 @@ impl SoulseekRouting {
         self.fill_plays_of_pin();
         self.video_pick = 0;
         self.song_row_video = false;
+        self.video_artists.clear();
         self.store_stream_facts(StreamFacts::default());
         if self.shown_duration_source == LengthSource::Video {
             self.shown_duration = None;
@@ -632,6 +643,7 @@ impl SoulseekRouting {
         match &self.pending {
             Some(pending) => ServedValues {
                 video: Some(pending.video.clone()),
+                video_artists: pending.artists.clone(),
                 seconds: pending.seconds,
                 declared: None,
                 gain: None,
@@ -642,6 +654,7 @@ impl SoulseekRouting {
             None => ServedValues {
                 video: self.you_tube_id.clone().filter(|video| !video.is_empty()),
                 seconds: self.stream_seconds,
+                video_artists: self.video_artists.clone(),
                 declared: self.stream_facts().declared(),
                 gain: self.track_gain.map(|gain| (gain, self.track_peak)),
                 not_provable: self.not_provable,
@@ -698,6 +711,8 @@ impl Serialize for SoulseekRouting {
             self.facts_changed_at.is_some(),
             self.not_provable,
             self.song_row_video,
+            !self.artists.is_empty(),
+            !self.video_artists.is_empty(),
         ]
         .into_iter()
         .filter(|known| *known)
@@ -790,6 +805,12 @@ impl Serialize for SoulseekRouting {
         }
         if self.song_row_video {
             s.serialize_field("SongRowVideo", &true)?;
+        }
+        if !self.video_artists.is_empty() {
+            s.serialize_field("VideoArtists", &self.video_artists)?;
+        }
+        if !self.artists.is_empty() {
+            s.serialize_field("Artists", &self.artists)?;
         }
         if from_file {
             s.serialize_field(SHOWN_FROM_FILE, &true)?;
@@ -910,6 +931,32 @@ mod tests {
         assert_eq!(value["RefusedVideos"], serde_json::json!(["v"]));
         let back: SoulseekRouting = serde_json::from_str(&json).expect("reads back");
         assert_eq!(back.refused_videos, ["v"]);
+    }
+
+    #[test]
+    fn credited_artists_are_written_only_when_set_and_older_routings_read_without_them() {
+        let none = serde_json::to_value(SoulseekRouting::default()).unwrap();
+        assert!(none.get("Artists").is_none());
+        let older: SoulseekRouting = serde_json::from_value(none).expect("reads back");
+        assert!(older.artists.is_empty());
+        assert!(older.video_artists.is_empty());
+
+        let routing = SoulseekRouting {
+            artists: vec!["A".into(), "B".into()],
+            you_tube_id: Some("video".into()),
+            video_artists: vec!["A".into(), "C".into()],
+            ..Default::default()
+        };
+        let json = crate::json::to_string(&routing);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["Artists"], serde_json::json!(["A", "B"]));
+        let back: SoulseekRouting = serde_json::from_str(&json).expect("reads back");
+        assert_eq!(back.artists, ["A", "B"]);
+        assert_eq!(back.video_artists, ["A", "C"]);
+        let mut changed = back;
+        assert!(changed.pin_video("other"));
+        assert!(changed.video_artists.is_empty());
+        assert_eq!(changed.artists, ["A", "B"]);
     }
 
     #[test]

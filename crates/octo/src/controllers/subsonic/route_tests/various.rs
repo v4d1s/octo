@@ -124,7 +124,7 @@ struct MixFixture {
     _dir: TempDir,
     _server: MockServer,
     navidrome: LibraryNavidrome,
-    state: AppState,
+    state: octo_gate_ticket::Guarded<AppState>,
     app: App,
 }
 
@@ -158,7 +158,7 @@ async fn mix_fixture() -> MixFixture {
         _dir: dir,
         _server: server,
         navidrome,
-        app: app(state.clone()),
+        app: app((*state).clone()),
         state,
     }
 }
@@ -285,7 +285,7 @@ async fn repeats_fixture() -> (MockServer, SeenRequests, App) {
         },
         ..Default::default()
     });
-    (server, seen, app(state))
+    (server, seen, app((*state).clone()))
 }
 
 const A: &str = "3vXkQ9mTz2LbW8rYcN1pDf";
@@ -368,8 +368,8 @@ struct LengthUpstream {
     /// Navidrome's library songs search3 finds: each one whose title the query names.
     library_songs: Arc<Mutex<Vec<Value>>>,
     /// YouTube Music's song rows (the shim's songs search, a pick's first lookup), by
-    /// "artist title": the artist, the title and the row's length.
-    music_songs: Arc<Mutex<HashMap<String, (String, String, i32)>>>,
+    /// "artist title": the artists, the title and the row's length.
+    music_songs: Arc<Mutex<HashMap<String, (Vec<String>, String, i32)>>>,
 }
 
 /// The features header every shim answer carries.
@@ -520,12 +520,12 @@ impl LengthUpstream {
             );
         }
         if path == "/shim/ytm/search"
-            && let Some((artist, title, seconds)) = self.music_songs.lock().get(q).cloned()
+            && let Some((artists, title, seconds)) = self.music_songs.lock().get(q).cloned()
         {
             let row = json!({
                 "videoId": format!("ytm-{}", q.replace(' ', "-")),
                 "title": title,
-                "artists": [artist],
+                "artists": artists,
                 "durationSeconds": seconds,
                 "videoType": "MUSIC_VIDEO_TYPE_ATV",
             });
@@ -571,7 +571,7 @@ impl LengthUpstream {
 struct LengthFixture {
     _server: MockServer,
     upstream: LengthUpstream,
-    state: AppState,
+    state: octo_gate_ticket::Guarded<AppState>,
     app: App,
 }
 
@@ -617,7 +617,7 @@ async fn length_fixture_with(change: impl FnOnce(&mut AppSettings)) -> LengthFix
     LengthFixture {
         _server: server,
         upstream,
-        app: app(state.clone()),
+        app: app((*state).clone()),
         state,
     }
 }
@@ -863,8 +863,8 @@ async fn get_song_an_outside_song_carries_its_remembered_length_or_none() {
 // ping, getRandomSongs, the info endpoints, getSimilarSongs and the radio stream
 // ---------------------------------------------------------------------------------------
 
-fn unconfigured() -> App {
-    app(AppState::for_tests(AppSettings::default()))
+fn unconfigured() -> octo_gate_ticket::Guarded<App> {
+    AppState::for_tests(AppSettings::default()).map(app)
 }
 
 #[tokio::test]
@@ -910,13 +910,14 @@ async fn ping_without_a_navidrome_url_explains_how_to_set_one_up() {
 
 #[tokio::test]
 async fn ping_that_cannot_reach_navidrome_says_where_it_looked() {
-    let app = app(AppState::for_tests(AppSettings {
+    let app = AppState::for_tests(AppSettings {
         subsonic: SubsonicSettings {
             url: Some("http://127.0.0.1:1".into()),
             ..Default::default()
         },
         ..Default::default()
-    }));
+    })
+    .map(app);
     let body = get(&app, "/rest/ping?f=json").await.json();
     assert_eq!(body["subsonic-response"]["error"]["code"], 0);
     assert_eq!(
@@ -950,13 +951,14 @@ async fn random_songs_are_navidromes_body_as_text() {
         )
         .mount(&server)
         .await;
-    let app = app(AppState::for_tests(AppSettings {
+    let app = AppState::for_tests(AppSettings {
         subsonic: SubsonicSettings {
             url: Some(server.uri()),
             ..Default::default()
         },
         ..Default::default()
-    }));
+    })
+    .map(app);
     let reply = get(&app, "/rest/getRandomSongs.view?size=2").await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.header("content-type"), Some("text/xml; charset=utf-8"));
@@ -973,7 +975,7 @@ async fn info_for_outside_ids_carries_the_catalog_picture_in_both_formats() {
             ..Default::default()
         },
     );
-    let app = app(state);
+    let app = app((*state).clone());
     // The fake knows no album: the URLs are empty, and the elements are still written.
     let xml = get(&app, "/rest/getAlbumInfo.view?id=ext-deezer-album-1")
         .await
@@ -1037,7 +1039,7 @@ async fn similar_songs_need_an_id_and_relay_their_own_endpoint_with_radio_off() 
         .await;
     // Radio is on by default, and since 2026.10.05 it answers without a Last.fm key (ListenBrainz
     // and Sounds alike need none), so this test turns it off.
-    let app = app(AppState::for_tests(AppSettings {
+    let app = AppState::for_tests(AppSettings {
         subsonic: SubsonicSettings {
             url: Some(server.uri()),
             ..Default::default()
@@ -1047,7 +1049,8 @@ async fn similar_songs_need_an_id_and_relay_their_own_endpoint_with_radio_off() 
             ..Default::default()
         },
         ..Default::default()
-    }));
+    })
+    .map(app);
     let missing = get(&app, "/rest/getSimilarSongs2?f=json").await.json();
     assert_eq!(missing["subsonic-response"]["error"]["code"], 10);
     assert_eq!(
@@ -1095,13 +1098,22 @@ async fn similar_songs_need_an_id_and_relay_their_own_endpoint_with_radio_off() 
         ]
     );
 
-    // An outside song: Navidrome never saw it, so Octo answers the empty radio itself.
+    // An outside song: Navidrome never saw it, so Octo answers the empty radio itself, with an
+    // additive notice explaining that radio is turned off on this server.
     let outside = get(&app, "/rest/getSimilarSongs2?id=ext-deezer-song-1&f=json")
         .await
         .json();
     assert_eq!(outside["subsonic-response"]["status"], "ok");
+    assert_eq!(
+        outside["subsonic-response"]["octoRadioNotice"],
+        "Radio is turned off on this server."
+    );
     let outside_xml = get(&app, "/rest/getSimilarSongs?id=ext-deezer-song-1").await.body;
     assert!(outside_xml.contains("<similarSongs"), "{outside_xml}");
+    assert!(
+        outside_xml.contains("octoRadioNotice=\"Radio is turned off on this server.\""),
+        "{outside_xml}"
+    );
     assert!(!outside_xml.contains("similarSongs2"), "{outside_xml}");
     assert_eq!(server.received_requests().await.unwrap().len(), 3);
 }
@@ -1113,13 +1125,14 @@ async fn radio_stream_tokens_of_another_length_are_relayed_and_unknown_ones_are_
         .respond_with(ResponseTemplate::new(200).set_body_string("relayed"))
         .mount(&server)
         .await;
-    let app = app(AppState::for_tests(AppSettings {
+    let app = AppState::for_tests(AppSettings {
         subsonic: SubsonicSettings {
             url: Some(server.uri()),
             ..Default::default()
         },
         ..Default::default()
-    }));
+    })
+    .map(app);
     let token = "0".repeat(48);
     for method in [Method::GET, Method::HEAD] {
         let reply = send(
@@ -1197,15 +1210,78 @@ async fn get_song_an_outside_song_with_no_known_length_takes_its_videos_length()
     let ids = station_song_ids(&fixture, &[("Nobody", "Nothing")]).await;
     // Only YouTube Music's song row knows it: getSong settles the next play's pick, and the
     // length it answers with is that video's.
-    fixture
-        .upstream
-        .music_songs
-        .lock()
-        .insert("Nobody Nothing".into(), ("Nobody".into(), "Nothing".into(), 211));
+    fixture.upstream.music_songs.lock().insert(
+        "Nobody Nothing".into(),
+        (vec!["Nobody".into()], "Nothing".into(), 211),
+    );
 
     let song = song_by_id(&fixture, &ids["Nothing"]).await;
 
     assert_eq!(song["duration"], 211, "{song}");
+    assert_eq!(song["artists"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn get_song_serves_the_matched_rows_artists_from_the_one_pick() {
+    let fixture = length_fixture().await;
+    let artist = "Phonk Lord, Missigno";
+    let ids = station_song_ids(&fixture, &[(artist, "Genesis")]).await;
+    fixture.upstream.music_songs.lock().insert(
+        format!("{artist} Genesis"),
+        (vec!["Phonk Lord".into(), "Missigno".into()], "Genesis".into(), 211),
+    );
+    let before = fixture.upstream.shim_asked.lock().len();
+    let song = song_by_id(&fixture, &ids["Genesis"]).await;
+    assert_eq!(song["id"], ids["Genesis"]);
+    assert_eq!(song["artist"], artist);
+    assert_eq!(song["displayArtist"], artist);
+    assert_eq!(song["displayAlbumArtist"], artist);
+    assert_eq!(song["albumArtists"][0]["id"], song["artistId"]);
+    let artists = song["artists"].as_array().expect("artists");
+    assert_eq!(artists.len(), 2);
+    assert_eq!(artists[0]["name"], "Phonk Lord");
+    assert_eq!(artists[1]["name"], "Missigno");
+    assert_ne!(artists[0]["id"], artists[1]["id"]);
+    for entry in artists {
+        let id = entry["id"].as_str().unwrap();
+        let route = fixture.state.external_id_registry.lookup(id).expect("artist").snapshot();
+        assert_eq!(route.kind, RoutingKind::Artist);
+        assert_eq!(route.artist.as_deref(), entry["name"].as_str());
+    }
+    let asked = fixture.upstream.shim_asked.lock();
+    let lookups = asked[before..].iter().filter(|q| q.starts_with("ytm/search?"));
+    assert_eq!(lookups.count(), 1, "{asked:?}");
+}
+
+#[tokio::test]
+async fn a_repeat_search_reads_the_credits_learned_after_the_first_answer() {
+    let fixture = length_fixture().await;
+    fixture
+        .upstream
+        .search_tracks
+        .lock()
+        .push(("Justice".into(), "Genesis".into()));
+    let url =
+        "/rest/search3?query=genesis&songCount=50&albumCount=0&artistCount=0&u=alice&t=token&s=salt&f=json";
+    let first = get(&fixture.app, url).await.json();
+    let row = &first["subsonic-response"]["searchResult3"]["song"][0];
+    let id = row["id"].as_str().expect("outside song");
+    assert_eq!(row["artists"].as_array().unwrap().len(), 1);
+    let hit = crate::services::you_tube::YouTubeHit {
+        video_id: "release".into(),
+        song_row: true,
+        artists: vec!["Justice".into(), "Guest".into()],
+        ..Default::default()
+    };
+    assert!(fixture.state.external_id_registry.remember_hit_from(id, &hit));
+
+    let again = get(&fixture.app, url).await.json();
+    let repeated = &again["subsonic-response"]["searchResult3"]["song"][0];
+    assert_eq!(repeated["id"], id);
+    assert_eq!(repeated["artists"][1]["name"], "Guest");
+    for field in ["artist", "artistId", "displayArtist", "albumArtists", "displayAlbumArtist"] {
+        assert_eq!(repeated[field], row[field]);
+    }
 }
 
 #[tokio::test]
@@ -1220,6 +1296,7 @@ async fn get_song_learns_the_length_through_the_plays_pick_and_the_play_streams_
 
     let before = song_by_id(&fixture, &ids["Nothing"]).await;
     assert_eq!(before["duration"], 199, "{before}");
+    assert_eq!(before["artists"].as_array().unwrap().len(), 1);
 
     let stream = get(
         &fixture.app,
@@ -1815,13 +1892,14 @@ async fn get_artist_info_asks_navidrome_for_the_version_the_client_called() {
         .respond_with(navidrome_artist_info)
         .mount(&server)
         .await;
-    let app = app(AppState::for_tests(AppSettings {
+    let app = AppState::for_tests(AppSettings {
         subsonic: SubsonicSettings {
             url: Some(server.uri()),
             ..Default::default()
         },
         ..Default::default()
-    }));
+    })
+    .map(app);
 
     let v1_json = get(&app, "/rest/getArtistInfo?id=ar-1&f=json").await.json();
     assert_eq!(
@@ -1860,7 +1938,8 @@ async fn get_artist_info_asks_navidrome_for_the_version_the_client_called() {
 #[tokio::test]
 async fn get_artist_info_v1_with_navidrome_out_of_reach_is_the_empty_artist_info() {
     // No Navidrome address at all: the relay fails at once.
-    let app = app(AppState::for_tests(AppSettings::default()));
+    let _guarded_state = AppState::for_tests(AppSettings::default());
+    let app = app((*_guarded_state).clone());
     let xml = get(&app, "/rest/getArtistInfo.view?id=ar-1").await.body;
     assert!(xml.contains("artistInfo"), "{xml}");
     assert!(!xml.contains("artistInfo2"), "{xml}");
