@@ -1228,7 +1228,11 @@ async fn get_song_serves_the_matched_rows_artists_from_the_one_pick() {
     let ids = station_song_ids(&fixture, &[(artist, "Genesis")]).await;
     fixture.upstream.music_songs.lock().insert(
         format!("{artist} Genesis"),
-        (vec!["Phonk Lord".into(), "Missigno".into()], "Genesis".into(), 211),
+        (
+            vec!["Phonk Lord".into(), "Missigno".into()],
+            "Genesis".into(),
+            211,
+        ),
     );
     let before = fixture.upstream.shim_asked.lock().len();
     let song = song_by_id(&fixture, &ids["Genesis"]).await;
@@ -1244,7 +1248,12 @@ async fn get_song_serves_the_matched_rows_artists_from_the_one_pick() {
     assert_ne!(artists[0]["id"], artists[1]["id"]);
     for entry in artists {
         let id = entry["id"].as_str().unwrap();
-        let route = fixture.state.external_id_registry.lookup(id).expect("artist").snapshot();
+        let route = fixture
+            .state
+            .external_id_registry
+            .lookup(id)
+            .expect("artist")
+            .snapshot();
         assert_eq!(route.kind, RoutingKind::Artist);
         assert_eq!(route.artist.as_deref(), entry["name"].as_str());
     }
@@ -1279,7 +1288,13 @@ async fn a_repeat_search_reads_the_credits_learned_after_the_first_answer() {
     let repeated = &again["subsonic-response"]["searchResult3"]["song"][0];
     assert_eq!(repeated["id"], id);
     assert_eq!(repeated["artists"][1]["name"], "Guest");
-    for field in ["artist", "artistId", "displayArtist", "albumArtists", "displayAlbumArtist"] {
+    for field in [
+        "artist",
+        "artistId",
+        "displayArtist",
+        "albumArtists",
+        "displayAlbumArtist",
+    ] {
         assert_eq!(repeated[field], row[field]);
     }
 }

@@ -745,9 +745,7 @@ impl ExternalIdRegistry {
                 Some(_) => {}
             }
         }
-        if r.video_artists.is_empty()
-            && r.you_tube_id.is_some()
-            && r.you_tube_id == prev_learned.you_tube_id
+        if r.video_artists.is_empty() && r.you_tube_id.is_some() && r.you_tube_id == prev_learned.you_tube_id
         {
             r.video_artists = prev_learned.video_artists;
         }

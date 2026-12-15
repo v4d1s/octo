@@ -304,11 +304,7 @@ fn from_music(row: &YtmRow, songs: bool) -> Option<VersionRow> {
     };
     Some(VersionRow {
         video_id: row.video_id.clone(),
-        artists: if songs {
-            row.credited_artists()
-        } else {
-            Vec::new()
-        },
+        artists: if songs { row.credited_artists() } else { Vec::new() },
         title: row.title.clone(),
         channel: Some(row.artists.join(", ")).filter(|channel| !channel.is_empty()),
         seconds: row.duration_seconds,
